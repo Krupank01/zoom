@@ -14,7 +14,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // === Chat functionality ===
+  // === Chat ===
   const chatInput = document.getElementById("chatInput");
   const chatMessages = document.getElementById("chatMessages");
   const sendMsgBtn = document.getElementById("sendMsgBtn");
@@ -105,66 +105,169 @@ window.addEventListener('DOMContentLoaded', async () => {
   const recordBtn = document.getElementById("recordBtn");
   const recordingIndicator = document.getElementById("recordingIndicator");
 
-  if (micBtn) micBtn.onclick = () => {
+  // 🎤 Mic
+  if (micBtn) micBtn.onclick = async () => {
     micOn = !micOn;
     micBtn.textContent = micOn ? "🎤" : "🔇";
-    if (localStream) localStream.getAudioTracks().forEach(track => track.enabled = micOn);
+
+    if (micOn) {
+      const newStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      newStream.getAudioTracks().forEach(track => localStream.addTrack(track));
+    } else {
+      if (localStream) {
+        localStream.getAudioTracks().forEach(track => {
+          track.stop();
+          localStream.removeTrack(track);
+        });
+      }
+    }
     console.log("Mic:", micOn ? "ON" : "OFF");
   };
 
-  if (camBtn) camBtn.onclick = () => {
+  // 📷 Camera
+  if (camBtn) camBtn.onclick = async () => {
     camOn = !camOn;
     camBtn.textContent = camOn ? "📷" : "🚫";
-    if (localStream) localStream.getVideoTracks().forEach(track => track.enabled = camOn);
+
+    if (camOn) {
+      const newStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      newStream.getVideoTracks().forEach(track => localStream.addTrack(track));
+      if (localVideo) localVideo.srcObject = localStream;
+    } else {
+      if (localStream) {
+        localStream.getVideoTracks().forEach(track => {
+          track.stop();
+          localStream.removeTrack(track);
+        });
+      }
+      if (localVideo) localVideo.srcObject = null;
+    }
     console.log("Camera:", camOn ? "ON" : "OFF");
   };
 
-  if (shareScreenBtn) shareScreenBtn.onclick = () => {
-    sharing = !sharing;
-    shareScreenBtn.textContent = sharing ? "🛑 Stop" : "🖥️ Share";
-    console.log("Screen Sharing:", sharing ? "STARTED" : "STOPPED");
+  // Screen share toggle
+  if (shareScreenBtn) shareScreenBtn.onclick = async () => {
+    if (!sharing) {
+      try {
+        const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const screenTrack = screenStream.getVideoTracks()[0];
+        if (localVideo) localVideo.srcObject = screenStream;
+        screenTrack.onended = stopScreenShare;
+        sharing = true;
+        shareScreenBtn.textContent = "🛑 Stop";
+        console.log("Screen Sharing: STARTED");
+      } catch (err) {
+        console.error("Error sharing screen:", err);
+        alert("Failed to share screen.");
+      }
+    } else stopScreenShare();
   };
 
-  if (recordBtn) recordBtn.onclick = () => {
+  async function stopScreenShare() {
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      localStream = camStream;
+      if (localVideo) localVideo.srcObject = camStream;
+      sharing = false;
+      shareScreenBtn.textContent = "🖥️ Share";
+      console.log("Screen Sharing: STOPPED");
+    } catch (err) {
+      console.error("Error restoring camera:", err);
+      alert("Could not restore camera.");
+    }
+  }
+
+  // === Recording ===
+  let recordingStream;
+  let mediaRecorder;
+  let recordedChunks = [];
+
+  if (recordBtn) recordBtn.onclick = async () => {
     recording = !recording;
-    if (recordingIndicator) recordingIndicator.style.display = recording ? "block" : "none";
-    recordBtn.textContent = recording ? "⏹️ Stop" : "⏺️ Record";
-    console.log("Recording:", recording ? "ON" : "OFF");
+
+    if (recording) {
+      recordedChunks = [];
+      recordingStream = localVideo.srcObject;
+      if (!recordingStream) return alert("No stream to record!");
+
+      let options = { mimeType: "video/webm; codecs=vp9" };
+      if (!MediaRecorder.isTypeSupported(options.mimeType)) options = { mimeType: "video/webm" };
+
+      mediaRecorder = new MediaRecorder(recordingStream, options);
+
+      mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: "video/webm" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "recording.webm";
+        a.click();
+      };
+
+      mediaRecorder.start();
+      if (recordingIndicator) recordingIndicator.style.display = "block";
+      recordBtn.textContent = "⏹️ Stop";
+      console.log("Recording: STARTED");
+
+    } else {
+      if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+      if (recordingIndicator) recordingIndicator.style.display = "none";
+      recordBtn.textContent = "⏺️ Record";
+      console.log("Recording: STOPPED");
+    }
   };
 
-  // === File sharing ===
+  // === File Sharing ===
   const fileUpload = document.getElementById("fileUpload");
   const sharedFiles = document.getElementById("sharedFiles");
+
   if (fileUpload && sharedFiles) {
     fileUpload.onchange = e => {
+      const file = e.target.files[0];
+      if (!file) return;
+
       const li = document.createElement("li");
-      li.textContent = e.target.files[0].name;
+      li.style.cursor = "pointer";
+      li.textContent = file.name;
+
+      const fileURL = URL.createObjectURL(file);
+      li.onclick = () => {
+        const a = document.createElement("a");
+        a.href = fileURL;
+        a.download = file.name;
+        a.click();
+      };
+
       sharedFiles.appendChild(li);
+      e.target.value = "";
     };
   }
 
-  // === Web3 Wallet Connection ===
-  let provider, signer, contract;
-  const contractAddress = "0xd9145CCE52D386f254917e481eB44e9943F39138";
-  const contractABI = [ /* Your ABI goes here */ ];
+  // === Web3 Wallet ===
+  const connectBtn = document.getElementById("connectWalletBtn");
+  const walletAddressEl = document.getElementById("walletAddress");
 
   async function connectWallet() {
     if (window.ethereum) {
       provider = new ethers.providers.Web3Provider(window.ethereum);
-      await provider.send("eth_requestAccounts", []);
-      signer = provider.getSigner();
-      contract = new ethers.Contract(contractAddress, contractABI, signer);
+      try {
+        await provider.send("eth_requestAccounts", []);
+        signer = provider.getSigner();
+        contract = new ethers.Contract(contractAddress, contractABI, signer);
 
-      const userAddressEl = document.getElementById("walletAddress");
-      const userAddress = await signer.getAddress();
-      if (userAddressEl) userAddressEl.innerText = "Connected: " + userAddress;
-      console.log("Wallet connected:", userAddress);
+        const userAddress = await signer.getAddress();
+        if (walletAddressEl) walletAddressEl.innerText = "Connected: " + userAddress;
+        if (connectBtn) connectBtn.innerText = "Connected";
+        console.log("Wallet connected:", userAddress);
+      } catch (error) {
+        console.error("User denied account access", error);
+      }
     } else {
       alert("Please install MetaMask!");
     }
   }
 
-  const connectBtn = document.getElementById("connectWalletBtn");
-  if (connectBtn) connectBtn.onclick = connectWallet;
+  if (connectBtn) connectBtn.addEventListener("click", connectWallet);
 
 });
